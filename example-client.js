@@ -112,7 +112,7 @@ async function main() {
     
     await client.chatCompletionStream(
       {
-        model: 'deepseek-v3',
+        model: 'deepseek-v3-1',
         messages: [
           {
             role: 'user',
@@ -145,7 +145,7 @@ async function main() {
     let assistantResponse = '';
     await client.chatCompletionStream(
       {
-        model: 'deepseek-v3',
+        model: 'deepseek-v3-1',
         messages: [
           {
             role: 'user',
@@ -177,7 +177,7 @@ async function main() {
     
     await client.chatCompletionStream(
       {
-        model: 'deepseek-v3',
+        model: 'deepseek-v3-1',
         messages: [
           {
             role: 'user',

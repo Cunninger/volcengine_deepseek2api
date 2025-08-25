@@ -28,7 +28,7 @@ async function testChatCompletion() {
   try {
     console.log('\n测试聊天完成接口（非流式）...');
     const response = await axios.post(`${BASE_URL}/v1/chat/completions`, {
-      model: 'deepseek-v3',
+      model: 'deepseek-v3-1',
       messages: [
         {
           role: 'user',
@@ -60,7 +60,7 @@ async function testStreamingChatCompletion() {
   try {
     console.log('\n测试聊天完成接口（流式）...');
     const response = await axios.post(`${BASE_URL}/v1/chat/completions`, {
-      model: 'deepseek-v3',
+      model: 'deepseek-v3-1',
       messages: [
         {
           role: 'user',

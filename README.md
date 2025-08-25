@@ -15,7 +15,7 @@
 
 | 模型ID | 显示名称 | 火山引擎模型名 |
 |--------|----------|----------------|
-| deepseek-v3 | DeepSeek-V3 | deepseek-v3-1 |
+| deepseek-v3-1 | DeepSeek-V3-1 | deepseek-v3-1 |
 | deepseek-r1 | DeepSeek-R1 | deepseek-r1-1 |
 
 ## 快速开始
@@ -86,7 +86,7 @@ curl -X GET http://localhost:3000/v1/models \
   "object": "list",
   "data": [
     {
-      "id": "deepseek-v3",
+      "id": "deepseek-v3-1",
       "object": "model",
       "created": 1712601600,
       "owned_by": "volcengine"
@@ -108,7 +108,7 @@ curl -X POST http://localhost:3000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer your-api-key" \
   -d '{
-    "model": "deepseek-v3",
+    "model": "deepseek-v3-1",
     "messages": [
       {
         "role": "user",
@@ -121,13 +121,13 @@ curl -X POST http://localhost:3000/v1/chat/completions \
 
 响应示例（SSE格式）：
 ```
-data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712601600,"model":"deepseek-v3","choices":[{"index":0,"delta":{"role":"assistant","content":"你好"},"finish_reason":null}]}
+data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712601600,"model":"deepseek-v3-1","choices":[{"index":0,"delta":{"role":"assistant","content":"你好"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712601600,"model":"deepseek-v3","choices":[{"index":0,"delta":{"content":"！"},"finish_reason":null}]}
+data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712601600,"model":"deepseek-v3-1","choices":[{"index":0,"delta":{"content":"！"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712601600,"model":"deepseek-v3","choices":[{"index":0,"delta":{"content":"很高兴见到你"},"finish_reason":null}]}
+data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712601600,"model":"deepseek-v3-1","choices":[{"index":0,"delta":{"content":"很高兴见到你"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712601600,"model":"deepseek-v3","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712601600,"model":"deepseek-v3-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
 data: [DONE]
 ```

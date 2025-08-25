@@ -2,18 +2,20 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
+const webIdManager = require('./webid-manager');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 // 中间件
 app.use(cors());
 app.use(express.json());
+app.use(express.static('public'));
 
 // 支持的模型列表
 const SUPPORTED_MODELS = [
   {
-    id: 'deepseek-v3',
-    name: 'DeepSeek-V3',
+    id: 'deepseek-v3-1',
+    name: 'DeepSeek-V3-1',
     volcengineModelName: 'deepseek-v3-1',
     volcengineModelVersion: '250821'
   },
@@ -33,6 +35,12 @@ function generateRandomHeaders() {
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36'
   ];
 
+  // 获取可用的VOLCENGINE_X_WEB_ID
+  const availableWebId = webIdManager.getAvailableId();
+  if (!availableWebId) {
+    throw new Error('没有可用的VOLCENGINE_X_WEB_ID，请添加新的ID');
+  }
+
   return {
     'Accept': '*/*',
     'Accept-Language': 'zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7',
@@ -48,7 +56,7 @@ function generateRandomHeaders() {
     'sec-ch-ua': '"Not;A=Brand";v="99", "Google Chrome";v="139", "Chromium";v="139"',
     'sec-ch-ua-mobile': '?0',
     'sec-ch-ua-platform': '"Windows"',
-    'x-web-id': process.env.VOLCENGINE_X_WEB_ID,
+    'x-web-id': availableWebId,
     'Authorization': process.env.VOLCENGINE_AUTHORIZATION,
     'Content-Type': 'application/json'
   };
@@ -201,11 +209,28 @@ app.post('/v1/chat/completions', async (req, res) => {
       });
     }
     
+    // 获取请求头（包含可用的VOLCENGINE_X_WEB_ID）
+    let headers;
+    let usedWebId;
+    
+    try {
+      headers = generateRandomHeaders();
+      usedWebId = headers['x-web-id'];
+    } catch (error) {
+      return res.status(500).json({
+        error: {
+          message: error.message,
+          type: 'webid_error',
+          code: 'no_available_webid'
+        }
+      });
+    }
+    
     // 发送请求到火山引擎
     const response = await axios({
       method: 'post',
       url: apiUrl,
-      headers: generateRandomHeaders(),
+      headers: headers,
       data: volcengineBody,
       responseType: stream ? 'stream' : 'json'
     });
@@ -217,7 +242,7 @@ app.post('/v1/chat/completions', async (req, res) => {
           const response = await axios({
             method: 'post',
             url: apiUrl,
-            headers: generateRandomHeaders(),
+            headers: headers,
             data: volcengineBody,
             responseType: 'stream'
           });
@@ -299,6 +324,13 @@ app.post('/v1/chat/completions', async (req, res) => {
             }
           };
           
+          // 记录VOLCENGINE_X_WEB_ID的使用
+          try {
+            webIdManager.useId(usedWebId);
+          } catch (error) {
+            console.error('记录VOLCENGINE_X_WEB_ID使用失败:', error.message);
+          }
+          
           res.json(openaiResponse);
           resolve();
         });
@@ -353,6 +385,13 @@ app.post('/v1/chat/completions', async (req, res) => {
       });
       
       response.data.on('end', () => {
+        // 记录VOLCENGINE_X_WEB_ID的使用
+        try {
+          webIdManager.useId(usedWebId);
+        } catch (error) {
+          console.error('记录VOLCENGINE_X_WEB_ID使用失败:', error.message);
+        }
+        
         res.write(`data: [DONE]\n\n`);
         res.end();
       });
@@ -386,6 +425,136 @@ app.post('/v1/chat/completions', async (req, res) => {
       });
     }
   }
+});
+
+// VOLCENGINE_X_WEB_ID 管理接口
+
+// 获取所有ID列表
+app.get('/api/webids', (req, res) => {
+  try {
+    const ids = webIdManager.getAllIds();
+    res.json({
+      success: true,
+      data: ids
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 添加新ID
+app.post('/api/webids', (req, res) => {
+  try {
+    const { id } = req.body;
+    
+    if (!id) {
+      return res.status(400).json({
+        success: false,
+        error: 'ID不能为空'
+      });
+    }
+    
+    webIdManager.addId(id);
+    
+    res.json({
+      success: true,
+      message: 'ID添加成功'
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 删除ID
+app.delete('/api/webids/:id', (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    webIdManager.removeId(id);
+    
+    res.json({
+      success: true,
+      message: 'ID删除成功'
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 重置ID使用计数
+app.post('/api/webids/:id/reset', (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    webIdManager.resetId(id);
+    
+    res.json({
+      success: true,
+      message: 'ID重置成功'
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 获取ID统计信息
+app.get('/api/webids/stats', (req, res) => {
+  try {
+    const stats = webIdManager.getStats();
+    
+    res.json({
+      success: true,
+      data: stats
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 设置最大使用次数
+app.post('/api/webids/config', (req, res) => {
+  try {
+    const { maxUsage } = req.body;
+    
+    if (typeof maxUsage !== 'number' || maxUsage <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: '最大使用次数必须是正数'
+      });
+    }
+    
+    webIdManager.setMaxUsage(maxUsage);
+    
+    res.json({
+      success: true,
+      message: `最大使用次数已设置为 ${maxUsage}`
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// Web管理界面主页
+app.get('/', (req, res) => {
+  res.sendFile(__dirname + '/public/index.html');
 });
 
 // 健康检查接口

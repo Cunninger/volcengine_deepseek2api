@@ -471,6 +471,39 @@ app.post('/api/webids', (req, res) => {
   }
 });
 
+// 批量导入ID
+app.post('/api/webids/batch', (req, res) => {
+  try {
+    const { ids } = req.body;
+    
+    if (!ids || !Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'ID列表不能为空'
+      });
+    }
+    
+    const result = webIdManager.addIds(ids);
+    
+    res.json({
+      success: true,
+      message: `批量导入完成，成功添加 ${result.addedIds.length} 个ID`,
+      data: {
+        addedCount: result.addedIds.length,
+        duplicateCount: result.duplicateIds.length,
+        invalidCount: result.invalidIds.length,
+        duplicates: result.duplicateIds,
+        invalids: result.invalidIds
+      }
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
 // 删除ID
 app.delete('/api/webids', (req, res) => {
   try {

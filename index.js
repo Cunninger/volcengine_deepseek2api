@@ -283,61 +283,52 @@ app.post('/v1/chat/completions', async (req, res) => {
     
     if (!stream) {
       // 非流式响应处理 - 收集流式响应并组合成完整响应
-      return new Promise(async (resolve, reject) => {
-        try {
-          const response = await axios({
-            method: 'post',
-            url: apiUrl,
-            headers: headers,
-            data: volcengineBody,
-            responseType: 'stream'
-          });
+      let fullContent = '';
+      let finalUsage = null;
+      let finalId = null;
+      let finalModel = null;
+      let finalCreated = null;
 
-        let fullContent = '';
-        let finalUsage = null;
-        let finalId = null;
-        let finalModel = null;
-        let finalCreated = null;
+      response.data.on('data', (chunk) => {
+        const chunkStr = chunk.toString();
+        const lines = chunkStr.split('\n');
 
-        response.data.on('data', (chunk) => {
-          const chunkStr = chunk.toString();
-          const lines = chunkStr.split('\n');
-
-          for (const line of lines) {
-            if (line.startsWith('data:')) {
-              const data = line.substring(5).trim();
-              if (data === '[DONE]') {
-                continue;
+        for (const line of lines) {
+          if (line.startsWith('data:')) {
+            const data = line.substring(5).trim();
+            if (data === '[DONE]') {
+              continue;
+            }
+            
+            try {
+              const volcengineData = JSON.parse(data);
+              
+              // 收集内容
+              if (volcengineData.choices && volcengineData.choices.length > 0) {
+                const choice = volcengineData.choices[0];
+                if (choice.delta && choice.delta.content) {
+                  fullContent += choice.delta.content;
+                }
               }
               
-              try {
-                const volcengineData = JSON.parse(data);
-                
-                // 收集内容
-                if (volcengineData.choices && volcengineData.choices.length > 0) {
-                  const choice = volcengineData.choices[0];
-                  if (choice.delta && choice.delta.content) {
-                    fullContent += choice.delta.content;
-                  }
-                }
-                
-                // 收集使用情况
-                if (volcengineData.usage) {
-                  finalUsage = volcengineData.usage;
-                }
-                
-                // 收集其他信息
-                if (volcengineData.id) finalId = volcengineData.id;
-                if (volcengineData.model) finalModel = volcengineData.model;
-                if (volcengineData.created) finalCreated = volcengineData.created;
-                
-              } catch (e) {
-                // 忽略JSON解析错误
+              // 收集使用情况
+              if (volcengineData.usage) {
+                finalUsage = volcengineData.usage;
               }
+              
+              // 收集其他信息
+              if (volcengineData.id) finalId = volcengineData.id;
+              if (volcengineData.model) finalModel = volcengineData.model;
+              if (volcengineData.created) finalCreated = volcengineData.created;
+              
+            } catch (e) {
+              // 忽略JSON解析错误
             }
           }
-        });
+        }
+      });
 
+      return new Promise((resolve, reject) => {
         response.data.on('end', () => {
           // 检查是否为空结果
           if (!fullContent || fullContent.trim() === '') {
@@ -421,17 +412,6 @@ app.post('/v1/chat/completions', async (req, res) => {
           });
           reject(error);
         });
-        } catch (error) {
-          console.error('非流式响应请求错误:', error);
-          res.status(500).json({
-            error: {
-              message: 'Internal server error',
-              type: 'server_error',
-              code: 'internal_error'
-            }
-          });
-          reject(error);
-        }
       });
     } else {
       // 流式响应处理
@@ -439,25 +419,6 @@ app.post('/v1/chat/completions', async (req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('Access-Control-Allow-Origin', '*');
-      
-      response.data.on('data', (chunk) => {
-        const chunkStr = chunk.toString();
-        const lines = chunkStr.split('\n');
-        
-        for (const line of lines) {
-          if (line.startsWith('data:')) {
-            const data = line.substring(5).trim();
-            if (data === '[DONE]') {
-              res.write(`data: [DONE]\n\n`);
-            } else if (data) {
-              const openaiFormat = convertVolcengineSSEToOpenAI(data);
-              if (openaiFormat) {
-                res.write(`data: ${JSON.stringify(openaiFormat)}\n\n`);
-              }
-            }
-          }
-        }
-      });
       
       let hasContent = false;
       

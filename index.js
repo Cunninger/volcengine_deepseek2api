@@ -35,8 +35,8 @@ function generateRandomHeaders() {
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36'
   ];
 
-  // 获取可用的VOLCENGINE_X_WEB_ID
-  const availableWebId = webIdManager.getAvailableId();
+  // 获取可用的VOLCENGINE_X_WEB_ID（跳过连续失败的ID）
+  const availableWebId = webIdManager.getNextAvailableId();
   if (!availableWebId) {
     throw new Error('没有可用的VOLCENGINE_X_WEB_ID，请添加新的ID');
   }
@@ -227,13 +227,59 @@ app.post('/v1/chat/completions', async (req, res) => {
     }
     
     // 发送请求到火山引擎
-    const response = await axios({
-      method: 'post',
-      url: apiUrl,
-      headers: headers,
-      data: volcengineBody,
-      responseType: stream ? 'stream' : 'json'
-    });
+    let response;
+    let requestSuccess = false;
+    
+    try {
+      response = await axios({
+        method: 'post',
+        url: apiUrl,
+        headers: headers,
+        data: volcengineBody,
+        responseType: stream ? 'stream' : 'json'
+      });
+      requestSuccess = true;
+    } catch (error) {
+      // 记录失败
+      console.log(`API调用失败，记录VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 的失败次数`);
+      const idDeleted = webIdManager.recordFailure(usedWebId);
+      
+      if (idDeleted) {
+        console.log(`VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 已被自动删除`);
+      }
+      
+      // 如果ID未被删除，尝试使用下一个ID
+      if (!idDeleted) {
+        try {
+          // 获取下一个可用的ID
+          const nextWebId = webIdManager.getNextAvailableId();
+          if (nextWebId) {
+            console.log(`尝试使用下一个VOLCENGINE_X_WEB_ID: ${nextWebId.substring(0, 20)}...`);
+            
+            // 更新请求头中的x-web-id
+            headers['x-web-id'] = nextWebId;
+            usedWebId = nextWebId;
+            
+            // 重试请求
+            response = await axios({
+              method: 'post',
+              url: apiUrl,
+              headers: headers,
+              data: volcengineBody,
+              responseType: stream ? 'stream' : 'json'
+            });
+            requestSuccess = true;
+          } else {
+            throw new Error('没有可用的VOLCENGINE_X_WEB_ID，请添加新的ID');
+          }
+        } catch (retryError) {
+          console.error('重试请求失败:', retryError);
+          throw retryError;
+        }
+      } else {
+        throw new Error(`VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 已被自动删除，请添加新的ID`);
+      }
+    }
     
     if (!stream) {
       // 非流式响应处理 - 收集流式响应并组合成完整响应
@@ -293,6 +339,26 @@ app.post('/v1/chat/completions', async (req, res) => {
         });
 
         response.data.on('end', () => {
+          // 检查是否为空结果
+          if (!fullContent || fullContent.trim() === '') {
+            console.log(`API返回空结果，记录VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 的失败次数`);
+            const idDeleted = webIdManager.recordFailure(usedWebId);
+            
+            if (idDeleted) {
+              console.log(`VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 已被自动删除`);
+            }
+            
+            res.status(500).json({
+              error: {
+                message: 'API返回空结果',
+                type: 'empty_response_error',
+                code: 'empty_response'
+              }
+            });
+            resolve();
+            return;
+          }
+          
           // 构造OpenAI格式的响应
           const openaiResponse = {
             id: finalId || 'chatcmpl-' + Date.now(),
@@ -337,6 +403,15 @@ app.post('/v1/chat/completions', async (req, res) => {
 
         response.data.on('error', (error) => {
           console.error('非流式响应收集错误:', error);
+          
+          // 记录失败
+          console.log(`API响应处理失败，记录VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 的失败次数`);
+          const idDeleted = webIdManager.recordFailure(usedWebId);
+          
+          if (idDeleted) {
+            console.log(`VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 已被自动删除`);
+          }
+          
           res.status(500).json({
             error: {
               message: 'Internal server error',
@@ -384,7 +459,54 @@ app.post('/v1/chat/completions', async (req, res) => {
         }
       });
       
+      let hasContent = false;
+      
+      response.data.on('data', (chunk) => {
+        const chunkStr = chunk.toString();
+        const lines = chunkStr.split('\n');
+        
+        for (const line of lines) {
+          if (line.startsWith('data:')) {
+            const data = line.substring(5).trim();
+            if (data === '[DONE]') {
+              res.write(`data: [DONE]\n\n`);
+            } else if (data) {
+              const openaiFormat = convertVolcengineSSEToOpenAI(data);
+              if (openaiFormat) {
+                // 检查是否有实际内容
+                if (openaiFormat.choices && openaiFormat.choices.length > 0 &&
+                    openaiFormat.choices[0].delta && openaiFormat.choices[0].delta.content) {
+                  hasContent = true;
+                }
+                res.write(`data: ${JSON.stringify(openaiFormat)}\n\n`);
+              }
+            }
+          }
+        }
+      });
+      
       response.data.on('end', () => {
+        // 检查是否为空结果
+        if (!hasContent) {
+          console.log(`流式API返回空结果，记录VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 的失败次数`);
+          const idDeleted = webIdManager.recordFailure(usedWebId);
+          
+          if (idDeleted) {
+            console.log(`VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 已被自动删除`);
+          }
+          
+          res.write(`data: ${JSON.stringify({
+            error: {
+              message: 'API返回空结果',
+              type: 'empty_response_error',
+              code: 'empty_response'
+            }
+          })}\n\n`);
+          res.write(`data: [DONE]\n\n`);
+          res.end();
+          return;
+        }
+        
         // 记录VOLCENGINE_X_WEB_ID的使用
         try {
           webIdManager.useId(usedWebId);
@@ -398,6 +520,15 @@ app.post('/v1/chat/completions', async (req, res) => {
       
       response.data.on('error', (error) => {
         console.error('流式响应错误:', error);
+        
+        // 记录失败
+        console.log(`流式响应处理失败，记录VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 的失败次数`);
+        const idDeleted = webIdManager.recordFailure(usedWebId);
+        
+        if (idDeleted) {
+          console.log(`VOLCENGINE_X_WEB_ID ${usedWebId.substring(0, 20)}... 已被自动删除`);
+        }
+        
         res.end();
       });
     }

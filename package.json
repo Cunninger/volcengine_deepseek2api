@@ -1,0 +1,30 @@
+{
+  "name": "huoshan-deepseek-2api",
+  "version": "1.0.0",
+  "description": "将火山引擎DeepSeek接口转换为OpenAI标准接口",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "test": "node test-api.js",
+    "example": "node example-client.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "axios": "^1.6.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.3.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.1"
+  },
+  "keywords": [
+    "openai",
+    "api",
+    "proxy",
+    "deepseek",
+    "volcengine"
+  ],
+  "author": "",
+  "license": "MIT"
+}

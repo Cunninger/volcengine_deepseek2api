@@ -1,0 +1,420 @@
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const axios = require('axios');
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// 中间件
+app.use(cors());
+app.use(express.json());
+
+// 支持的模型列表
+const SUPPORTED_MODELS = [
+  {
+    id: 'deepseek-v3',
+    name: 'DeepSeek-V3',
+    volcengineModelName: 'deepseek-v3-1',
+    volcengineModelVersion: '250821'
+  },
+  {
+    id: 'deepseek-r1',
+    name: 'DeepSeek-R1',
+    volcengineModelName: 'deepseek-r1-1',
+    volcengineModelVersion: '250821'
+  }
+];
+
+// 生成随机请求头，避免风控
+function generateRandomHeaders() {
+  const userAgents = [
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36'
+  ];
+
+  return {
+    'Accept': '*/*',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Cache-Control': 'no-cache',
+    'Connection': 'keep-alive',
+    'Origin': 'https://exp.volcengine.com',
+    'Pragma': 'no-cache',
+    'Referer': 'https://exp.volcengine.com/',
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'same-site',
+    'User-Agent': userAgents[Math.floor(Math.random() * userAgents.length)],
+    'sec-ch-ua': '"Not;A=Brand";v="99", "Google Chrome";v="139", "Chromium";v="139"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': '"Windows"',
+    'x-web-id': process.env.VOLCENGINE_X_WEB_ID,
+    'Authorization': process.env.VOLCENGINE_AUTHORIZATION,
+    'Content-Type': 'application/json'
+  };
+}
+
+// 将OpenAI消息格式转换为火山引擎格式
+function convertMessagesToVolcengine(messages) {
+  return messages.map(msg => ({
+    content: [
+      {
+        type: 'text',
+        text: msg.content
+      }
+    ],
+    role: msg.role
+  }));
+}
+
+// 将火山引擎SSE响应转换为OpenAI格式
+function convertVolcengineSSEToOpenAI(data) {
+  try {
+    const volcengineData = JSON.parse(data);
+    
+    // 如果是usage信息，转换为OpenAI格式
+    if (volcengineData.usage) {
+      return {
+        id: volcengineData.id || 'chatcmpl-' + Date.now(),
+        object: 'chat.completion.chunk',
+        created: volcengineData.created || Math.floor(Date.now() / 1000),
+        model: volcengineData.model || 'deepseek-v3',
+        choices: [],
+        usage: {
+          prompt_tokens: volcengineData.usage.prompt_tokens || 0,
+          completion_tokens: volcengineData.usage.completion_tokens || 0,
+          total_tokens: volcengineData.usage.total_tokens || 0,
+          completion_tokens_details: {
+            reasoning_tokens: volcengineData.usage.completion_tokens_details?.reasoning_tokens || 0
+          }
+        }
+      };
+    }
+    
+    // 如果是正常的聊天响应
+    if (volcengineData.choices && volcengineData.choices.length > 0) {
+      const choice = volcengineData.choices[0];
+      return {
+        id: volcengineData.id || 'chatcmpl-' + Date.now(),
+        object: 'chat.completion.chunk',
+        created: volcengineData.created || Math.floor(Date.now() / 1000),
+        model: volcengineData.model || 'deepseek-v3',
+        choices: [{
+          index: choice.index || 0,
+          delta: {
+            role: choice.delta?.role || 'assistant',
+            content: choice.delta?.content || ''
+          },
+          finish_reason: choice.finish_reason || null
+        }]
+      };
+    }
+    
+    // 如果是[DONE]信号
+    if (data === '[DONE]') {
+      return 'data: [DONE]\n\n';
+    }
+    
+    return null;
+  } catch (error) {
+    console.error('转换火山引擎响应时出错:', error);
+    return null;
+  }
+}
+
+// GET /v1/models - 列出可用模型
+app.get('/v1/models', (req, res) => {
+  const currentTimestamp = Math.floor(Date.now() / 1000);
+  
+  const modelsResponse = {
+    object: 'list',
+    data: SUPPORTED_MODELS.map(model => ({
+      id: model.id,
+      object: 'model',
+      created: currentTimestamp,
+      owned_by: 'volcengine'
+    }))
+  };
+  
+  res.json(modelsResponse);
+});
+
+// POST /v1/chat/completions - 聊天完成接口
+app.post('/v1/chat/completions', async (req, res) => {
+  try {
+    const { model, messages, stream = false, temperature, max_tokens, top_p, frequency_penalty, presence_penalty, stop } = req.body;
+    
+    // 验证必要字段
+    if (!model) {
+      return res.status(400).json({
+        error: {
+          message: 'Missing required field: model',
+          type: 'invalid_request_error',
+          code: 'missing_required_field'
+        }
+      });
+    }
+    
+    if (!messages || !Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({
+        error: {
+          message: 'Missing required field: messages',
+          type: 'invalid_request_error',
+          code: 'missing_required_field'
+        }
+      });
+    }
+    
+    // 验证模型
+    const selectedModel = SUPPORTED_MODELS.find(m => m.id === model);
+    if (!selectedModel) {
+      return res.status(404).json({
+        error: {
+          message: `Model ${model} not found`,
+          type: 'invalid_request_error',
+          code: 'model_not_found'
+        }
+      });
+    }
+    
+    // 准备火山引擎请求体
+    const volcengineBody = {
+      ModelName: selectedModel.volcengineModelName,
+      ModelVersion: selectedModel.volcengineModelVersion,
+      Type: 'pc',
+      IsVlm: false,
+      Messages: convertMessagesToVolcengine(messages),
+      Options: '{}',
+      UseBot: false,
+      IsByteplus: false
+    };
+    
+    // 检查API URL是否配置
+    const apiUrl = process.env.VOLCENGINE_API_URL;
+    if (!apiUrl) {
+      return res.status(500).json({
+        error: {
+          message: 'VOLCENGINE_API_URL environment variable is not set',
+          type: 'configuration_error',
+          code: 'missing_api_url'
+        }
+      });
+    }
+    
+    // 发送请求到火山引擎
+    const response = await axios({
+      method: 'post',
+      url: apiUrl,
+      headers: generateRandomHeaders(),
+      data: volcengineBody,
+      responseType: stream ? 'stream' : 'json'
+    });
+    
+    if (!stream) {
+      // 非流式响应处理 - 收集流式响应并组合成完整响应
+      return new Promise(async (resolve, reject) => {
+        try {
+          const response = await axios({
+            method: 'post',
+            url: apiUrl,
+            headers: generateRandomHeaders(),
+            data: volcengineBody,
+            responseType: 'stream'
+          });
+
+        let fullContent = '';
+        let finalUsage = null;
+        let finalId = null;
+        let finalModel = null;
+        let finalCreated = null;
+
+        response.data.on('data', (chunk) => {
+          const chunkStr = chunk.toString();
+          const lines = chunkStr.split('\n');
+
+          for (const line of lines) {
+            if (line.startsWith('data:')) {
+              const data = line.substring(5).trim();
+              if (data === '[DONE]') {
+                continue;
+              }
+              
+              try {
+                const volcengineData = JSON.parse(data);
+                
+                // 收集内容
+                if (volcengineData.choices && volcengineData.choices.length > 0) {
+                  const choice = volcengineData.choices[0];
+                  if (choice.delta && choice.delta.content) {
+                    fullContent += choice.delta.content;
+                  }
+                }
+                
+                // 收集使用情况
+                if (volcengineData.usage) {
+                  finalUsage = volcengineData.usage;
+                }
+                
+                // 收集其他信息
+                if (volcengineData.id) finalId = volcengineData.id;
+                if (volcengineData.model) finalModel = volcengineData.model;
+                if (volcengineData.created) finalCreated = volcengineData.created;
+                
+              } catch (e) {
+                // 忽略JSON解析错误
+              }
+            }
+          }
+        });
+
+        response.data.on('end', () => {
+          // 构造OpenAI格式的响应
+          const openaiResponse = {
+            id: finalId || 'chatcmpl-' + Date.now(),
+            object: 'chat.completion',
+            created: finalCreated || Math.floor(Date.now() / 1000),
+            model: finalModel || model,
+            choices: [{
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: fullContent
+              },
+              finish_reason: 'stop'
+            }],
+            usage: finalUsage ? {
+              prompt_tokens: finalUsage.prompt_tokens || 0,
+              completion_tokens: finalUsage.completion_tokens || 0,
+              total_tokens: finalUsage.total_tokens || 0,
+              completion_tokens_details: {
+                reasoning_tokens: finalUsage.completion_tokens_details?.reasoning_tokens || 0
+              }
+            } : {
+              prompt_tokens: 0,
+              completion_tokens: 0,
+              total_tokens: 0,
+              completion_tokens_details: {
+                reasoning_tokens: 0
+              }
+            }
+          };
+          
+          res.json(openaiResponse);
+          resolve();
+        });
+
+        response.data.on('error', (error) => {
+          console.error('非流式响应收集错误:', error);
+          res.status(500).json({
+            error: {
+              message: 'Internal server error',
+              type: 'server_error',
+              code: 'internal_error'
+            }
+          });
+          reject(error);
+        });
+        } catch (error) {
+          console.error('非流式响应请求错误:', error);
+          res.status(500).json({
+            error: {
+              message: 'Internal server error',
+              type: 'server_error',
+              code: 'internal_error'
+            }
+          });
+          reject(error);
+        }
+      });
+    } else {
+      // 流式响应处理
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      
+      response.data.on('data', (chunk) => {
+        const chunkStr = chunk.toString();
+        const lines = chunkStr.split('\n');
+        
+        for (const line of lines) {
+          if (line.startsWith('data:')) {
+            const data = line.substring(5).trim();
+            if (data === '[DONE]') {
+              res.write(`data: [DONE]\n\n`);
+            } else if (data) {
+              const openaiFormat = convertVolcengineSSEToOpenAI(data);
+              if (openaiFormat) {
+                res.write(`data: ${JSON.stringify(openaiFormat)}\n\n`);
+              }
+            }
+          }
+        }
+      });
+      
+      response.data.on('end', () => {
+        res.write(`data: [DONE]\n\n`);
+        res.end();
+      });
+      
+      response.data.on('error', (error) => {
+        console.error('流式响应错误:', error);
+        res.end();
+      });
+    }
+    
+  } catch (error) {
+    console.error('聊天完成接口错误:', error);
+    
+    if (error.response) {
+      // 火山引擎API错误
+      return res.status(error.response.status).json({
+        error: {
+          message: error.response.data?.error || 'Upstream API error',
+          type: 'upstream_error',
+          code: 'upstream_api_error'
+        }
+      });
+    } else {
+      // 内部服务器错误
+      return res.status(500).json({
+        error: {
+          message: 'Internal server error',
+          type: 'server_error',
+          code: 'internal_error'
+        }
+      });
+    }
+  }
+});
+
+// 健康检查接口
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+// 启动服务器
+app.listen(PORT, () => {
+  console.log(`2API服务器运行在端口 ${PORT}`);
+  console.log(`支持的模型: ${SUPPORTED_MODELS.map(m => m.id).join(', ')}`);
+  
+  // 检查环境变量
+  if (!process.env.VOLCENGINE_API_URL) {
+    console.warn('⚠️  警告: VOLCENGINE_API_URL 环境变量未设置');
+    console.warn('请创建 .env 文件并设置火山引擎 API 配置');
+  }
+  
+  if (!process.env.VOLCENGINE_X_WEB_ID) {
+    console.warn('⚠️  警告: VOLCENGINE_X_WEB_ID 环境变量未设置');
+  }
+  
+  if (!process.env.VOLCENGINE_AUTHORIZATION) {
+    console.warn('⚠️  警告: VOLCENGINE_AUTHORIZATION 环境变量未设置');
+  }
+  
+  if (process.env.VOLCENGINE_API_URL && process.env.VOLCENGINE_X_WEB_ID && process.env.VOLCENGINE_AUTHORIZATION) {
+    console.log('✅ 所有必需的环境变量已配置');
+  }
+});
+
+module.exports = app;

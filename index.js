@@ -472,9 +472,16 @@ app.post('/api/webids', (req, res) => {
 });
 
 // 删除ID
-app.delete('/api/webids/:id', (req, res) => {
+app.delete('/api/webids', (req, res) => {
   try {
-    const { id } = req.params;
+    const { id } = req.body;
+    
+    if (!id) {
+      return res.status(400).json({
+        success: false,
+        error: 'ID不能为空'
+      });
+    }
     
     webIdManager.removeId(id);
     
@@ -491,9 +498,16 @@ app.delete('/api/webids/:id', (req, res) => {
 });
 
 // 重置ID使用计数
-app.post('/api/webids/:id/reset', (req, res) => {
+app.post('/api/webids/reset', (req, res) => {
   try {
-    const { id } = req.params;
+    const { id } = req.body;
+    
+    if (!id) {
+      return res.status(400).json({
+        success: false,
+        error: 'ID不能为空'
+      });
+    }
     
     webIdManager.resetId(id);
     

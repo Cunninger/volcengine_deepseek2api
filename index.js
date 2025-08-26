@@ -691,6 +691,70 @@ app.post('/api/webids/config', (req, res) => {
   }
 });
 
+// 手动保存数据
+app.post('/api/webids/save', async (req, res) => {
+  try {
+    await webIdManager.saveData();
+    res.json({
+      success: true,
+      message: '数据保存成功'
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 批量导出ID
+app.get('/api/webids/export', (req, res) => {
+  try {
+    const {
+      includeInactive = 'true',
+      includeStats = 'false',
+      format = 'json'
+    } = req.query;
+
+    // 转换查询参数
+    const options = {
+      includeInactive: includeInactive === 'true',
+      includeStats: includeStats === 'true',
+      format
+    };
+
+    // 验证格式参数
+    if (!['json', 'csv', 'txt'].includes(format)) {
+      return res.status(400).json({
+        success: false,
+        error: '不支持的导出格式，支持的格式: json, csv, txt'
+      });
+    }
+
+    // 导出数据
+    const exportData = webIdManager.exportIds(options);
+
+    // 根据格式设置响应头
+    if (format === 'json') {
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', 'attachment; filename="webids-export.json"');
+    } else if (format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv');
+      res.setHeader('Content-Disposition', 'attachment; filename="webids-export.csv"');
+    } else if (format === 'txt') {
+      res.setHeader('Content-Type', 'text/plain');
+      res.setHeader('Content-Disposition', 'attachment; filename="webids-export.txt"');
+    }
+
+    res.send(exportData);
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
 // Web管理界面主页
 app.get('/', (req, res) => {
   res.sendFile(__dirname + '/public/index.html');
@@ -702,7 +766,7 @@ app.get('/health', (req, res) => {
 });
 
 // 启动服务器
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`2API服务器运行在端口 ${PORT}`);
   console.log(`支持的模型: ${SUPPORTED_MODELS.map(m => m.id).join(', ')}`);
   
@@ -723,6 +787,53 @@ app.listen(PORT, () => {
   if (process.env.VOLCENGINE_API_URL && process.env.VOLCENGINE_X_WEB_ID && process.env.VOLCENGINE_AUTHORIZATION) {
     console.log('✅ 所有必需的环境变量已配置');
   }
+});
+
+// 优雅关闭服务器
+const gracefulShutdown = async (signal) => {
+  console.log(`接收到 ${signal} 信号，开始优雅关闭服务器...`);
+  
+  // 停止接受新连接
+  server.close(async () => {
+    console.log('服务器已停止接受新连接');
+    
+    try {
+      // 保存WebId数据
+      if (webIdManager && typeof webIdManager.saveData === 'function') {
+        console.log('正在保存WebId数据...');
+        await webIdManager.saveData();
+        console.log('WebId数据保存完成');
+      }
+      
+      console.log('服务器已完全关闭');
+      process.exit(0);
+    } catch (error) {
+      console.error('关闭服务器时出错:', error);
+      process.exit(1);
+    }
+  });
+  
+  // 如果30秒内没有关闭，强制退出
+  setTimeout(() => {
+    console.error('强制关闭服务器');
+    process.exit(1);
+  }, 30000);
+};
+
+// 监听关闭信号
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+// 处理未捕获的异常
+process.on('uncaughtException', (error) => {
+  console.error('未捕获的异常:', error);
+  gracefulShutdown('uncaughtException');
+});
+
+// 处理未处理的Promise拒绝
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('未处理的Promise拒绝:', reason);
+  gracefulShutdown('unhandledRejection');
 });
 
 module.exports = app;

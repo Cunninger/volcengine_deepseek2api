@@ -10,6 +10,10 @@
 - ✅ 支持流式响应 (SSE)
 - ✅ 支持模型映射
 - ✅ 自动请求头生成，避免风控
+- ✅ VOLCENGINE_X_WEB_ID 持久化存储
+- ✅ 服务重启后自动恢复数据
+- ✅ 多进程/并发访问数据同步
+- ✅ 异常终止时的数据恢复
 
 ## 支持的模型
 
@@ -130,6 +134,121 @@ data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712
 data: {"id":"chatcmpl-123456789","object":"chat.completion.chunk","created":1712601600,"model":"deepseek-v3-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
 data: [DONE]
+```
+
+## VOLCENGINE_X_WEB_ID 管理
+
+本服务提供了完整的 VOLCENGINE_X_WEB_ID 管理功能，包括持久化存储、自动恢复和多进程访问同步。
+
+### 功能特性
+
+- **持久化存储**：所有 ID 及其使用次数、状态等信息会自动保存到本地文件
+- **自动恢复**：服务重启后会自动加载之前保存的 ID 数据
+- **多进程同步**：使用文件锁机制确保多进程并发访问时的数据一致性
+- **异常恢复**：支持从备份文件和临时文件恢复数据，防止数据丢失
+- **自动备份**：定期创建数据备份，最多保留 5 个历史备份
+- **自动保存**：每 5 分钟自动保存一次数据，确保数据不丢失
+
+### Web 管理界面
+
+访问 `http://localhost:3000` 可以使用 Web 管理界面管理 VOLCENGINE_X_WEB_ID：
+
+- 查看所有 ID 及其状态
+- 添加新 ID
+- 批量导入 ID
+- 删除 ID
+- 重置 ID 使用计数
+- 查看 ID 使用统计
+- 设置最大使用次数
+
+### API 接口
+
+#### 获取所有 ID 列表
+
+```bash
+curl -X GET http://localhost:3000/api/webids
+```
+
+#### 添加新 ID
+
+```bash
+curl -X POST http://localhost:3000/api/webids \
+  -H "Content-Type: application/json" \
+  -d '{
+    "id": "your-web-id-here"
+  }'
+```
+
+#### 批量导入 ID
+
+```bash
+curl -X POST http://localhost:3000/api/webids/batch \
+  -H "Content-Type: application/json" \
+  -d '{
+    "ids": [
+      "web-id-1",
+      "web-id-2",
+      "web-id-3"
+    ]
+  }'
+```
+
+#### 删除 ID
+
+```bash
+curl -X DELETE http://localhost:3000/api/webids \
+  -H "Content-Type: application/json" \
+  -d '{
+    "id": "web-id-to-delete"
+  }'
+```
+
+#### 重置 ID 使用计数
+
+```bash
+curl -X POST http://localhost:3000/api/webids/reset \
+  -H "Content-Type: application/json" \
+  -d '{
+    "id": "web-id-to-reset"
+  }'
+```
+
+#### 获取 ID 统计信息
+
+```bash
+curl -X GET http://localhost:3000/api/webids/stats
+```
+
+#### 设置最大使用次数
+
+```bash
+curl -X POST http://localhost:3000/api/webids/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "maxUsage": 20
+  }'
+```
+
+#### 手动保存数据
+
+```bash
+curl -X POST http://localhost:3000/api/webids/save
+```
+
+### 数据存储位置
+
+数据默认存储在项目根目录的 `data` 文件夹中：
+
+- `data/webids.json`：主数据文件
+- `data/backups/`：备份文件目录
+- `data/webids.lock`：文件锁，用于多进程同步
+
+### 测试持久化功能
+
+运行以下命令测试持久化功能：
+
+```bash
+npm run test:persistence
 ```
 
 ## 部署建议
